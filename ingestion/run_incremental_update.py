@@ -1,6 +1,6 @@
 from ingestion.io import parse_sitemap
 from ingestion.utils import extract_id
-from ingestion.diff import fetch_pinecone_lastmods, classify_changes
+from ingestion.diff import fetch_pinecone_state, classify_changes
 from ingestion.update_pipeline import process_changed_docs
 
 SITEMAP_URL = "https://islamqa.info/sitemaps/en/answers/1/sitemap.xml"
@@ -11,8 +11,8 @@ def run_incremental_update():
     for entry in entries:
         entry["id"] = extract_id(entry["url"])
 
-    stored_lastmods = fetch_pinecone_lastmods(entry["id"] for entry in entries)
-    new_entries, updated_entries = classify_changes(entries, stored_lastmods)
+    stored_state = fetch_pinecone_state(entry["id"] for entry in entries)
+    new_entries, updated_entries = classify_changes(entries, stored_state)
 
     changed = new_entries + updated_entries
     unchanged_count = len(entries) - len(changed)
@@ -24,7 +24,7 @@ def run_incremental_update():
         return
 
     processed = process_changed_docs(changed)
-    print(f"[UPDATE DONE] Reprocessed {processed} docs")
+    print(f"[UPDATE DONE] Processed {processed} docs")
 
 
 if __name__ == "__main__":

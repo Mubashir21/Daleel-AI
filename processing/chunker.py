@@ -81,7 +81,8 @@ def create_chunk_objects(record):
             # Optional
             "date_hijri": record.get("date_hijri"),
             "date_gregorian": record.get("date_gregorian"),
-            "lastmod": record.get("lastmod")
+            "lastmod": record.get("lastmod"),
+            "content_hash": record.get("content_hash")
         })
 
-    return chunk_objs
+    return chunk_objs
