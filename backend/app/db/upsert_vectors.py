@@ -10,21 +10,16 @@ from backend.app.retrieval.sparse import load_sparse_encoder, encode_sparse, bui
 PINECONE_CALL_TIMEOUT = 30
 
 
-def delete_stale_chunks(index, doc_ids, namespace):
-    """
-    Deletes all existing chunk vectors for the given doc_ids before re-upserting.
-    Needed because an edited answer can produce fewer chunks than before, which
-    would otherwise leave old, higher-index chunks orphaned in Pinecone.
-    """
-    for doc_id in doc_ids:
-        stale_ids = [
-            id_ for page in index.list(
-                prefix=f"{doc_id}_chunk_", namespace=namespace, _request_timeout=PINECONE_CALL_TIMEOUT
-            )
-            for id_ in page
-        ]
-        if stale_ids:
-            index.delete(ids=stale_ids, namespace=namespace, _request_timeout=PINECONE_CALL_TIMEOUT)
+def list_chunk_ids(index, doc_ids, namespace):
+    """Ids of every chunk currently stored for the given docs."""
+    return {
+        id_
+        for doc_id in doc_ids
+        for page in index.list(
+            prefix=f"{doc_id}_chunk_", namespace=namespace, _request_timeout=PINECONE_CALL_TIMEOUT
+        )
+        for id_ in page
+    }
 
 
 def run_upsert(file_path, batch_size=100, delete_stale=False):
@@ -39,10 +34,20 @@ def run_upsert(file_path, batch_size=100, delete_stale=False):
     index = get_index()
     encoder = load_sparse_encoder()
 
+    # An edited answer can produce fewer chunks than before, leaving old
+    # higher-index chunks orphaned. Look them up first but only delete them
+    # after the new chunks are in: if anything fails partway (quota, network),
+    # existing answers stay searchable instead of being deleted and never
+    # re-added.
+    stale_ids = []
     if delete_stale:
+        doc_ids, new_ids = set(), set()
         with open(file_path, "r", encoding="utf-8") as f:
-            doc_ids = {str(json.loads(line)["doc_id"]) for line in f}
-        delete_stale_chunks(index, doc_ids, settings.pinecone_namespace)
+            for line in f:
+                record = json.loads(line)
+                doc_ids.add(str(record["doc_id"]))
+                new_ids.add(record["id"])
+        stale_ids = sorted(list_chunk_ids(index, doc_ids, settings.pinecone_namespace) - new_ids)
 
     batch = []
 
@@ -69,7 +74,8 @@ def run_upsert(file_path, batch_size=100, delete_stale=False):
                     "topics": record.get("topics") or [],
                     "url": record.get("url") or "",
                     "source": record.get("source") or "IslamQA",
-                    "lastmod": record.get("lastmod") or ""
+                    "lastmod": record.get("lastmod") or "",
+                    "content_hash": record.get("content_hash") or ""
                 }
             }
 
@@ -83,8 +89,15 @@ def run_upsert(file_path, batch_size=100, delete_stale=False):
     if batch:
         index.upsert(vectors=batch, namespace=settings.pinecone_namespace, _request_timeout=PINECONE_CALL_TIMEOUT)
 
+    for i in range(0, len(stale_ids), batch_size):
+        index.delete(
+            ids=stale_ids[i:i + batch_size],
+            namespace=settings.pinecone_namespace,
+            _request_timeout=PINECONE_CALL_TIMEOUT,
+        )
+
     print("Hybrid upload complete")
 
 
 if __name__ == "__main__":
-    run_upsert("data/processed/embedded_chunks.jsonl")
+    run_upsert("data/processed/embedded_chunks.jsonl")
